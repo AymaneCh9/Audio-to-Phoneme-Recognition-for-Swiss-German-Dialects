@@ -1,0 +1,17 @@
+# --- Course data: must never be committed (project rules) ---
+data/raw/audio/
+data/raw/labels/
+# Derived from audio/labels ("in any form")
+data/processed/
+results/predictions/
+
+# --- Large model files ---
+models/
+
+# --- Python / Jupyter ---
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+venv/
+.env
