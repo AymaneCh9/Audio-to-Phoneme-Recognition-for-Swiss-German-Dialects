@@ -1,0 +1,17 @@
+run_name: exp3_xlsr53
+base_model: facebook/wav2vec2-large-xlsr-53
+head_init: random
+
+
+num_train_epochs: 10            # training budget: to agree on as a team
+learning_rate: 1.0e-4           # starting value, to tune
+warmup_steps: 500
+per_device_train_batch_size: 8
+gradient_accumulation_steps: 2
+per_device_eval_batch_size: 8
+logging_steps: 50
+fp16: true
+seed: 2026
+use_wandb: true
+max_train_samples: null
+max_eval_samples: null
