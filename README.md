@@ -6,17 +6,18 @@ This project investigates automatic phonetic transcription of Swiss German speec
 
 ## Project status
 
-Last updated: 4 December 2026 by Houda.
+Last updated: 6 December 2026 by Houda.
 
 -  Inspect and prepare the raw data : OK
 -  Resample audio to 16 kHz and build the train/test manifests : OK
 -  Inspect the IPA character inventory : OK
 -  Generate baseline predictions for the full test set : OK
--  Finalize baseline metrics using the official Unicode-character PER definition : NOT YET needs approval of Aymane and Salma
+-  Finalize baseline metrics using the official Unicode-character PER definition : OK
 -  Complete the required linguistic data analysis and test-set analysis : NOT YET
--  Fine-tune the baseline model on SwissDial : NOT YET
+-  Fine-tune the baseline model on SwissDial : Preprocessing step is done
 -  Adapt and fine-tune a general speech model : NOT YET
 -  Compare the three models and complete the report : NOT YET
+-  NEW : Vocab has been added by Aymane : Must be reviewed
 
 ## Dataset
 
@@ -121,3 +122,5 @@ This part serves to Update the project status, results table and progress log to
  Check if the seperation token part is ok 
  rerun the notebook as it didn't work for me 
  Start the fine tuning part
+ the baseline finetuning requires to solve the following problem : the "y" doesn't exist in the data that helped training the baseline , problem : it is in our data so we need to find a way to make the model able to predict this unicode.
+ Next, we need to see if giving the model a smaller vocab would be a good idea to let it "focus" more on the german/Swiss sounds, this seems to be a good idea , but would it cause some overfitting ? Needs to be checked 
