@@ -1,0 +1,17 @@
+# Core
+torch>=2.0
+transformers>=5.0
+accelerate>=1.1.0
+
+# Audio
+soundfile>=0.12
+scipy>=1.10
+numpy>=1.24
+
+# Data, metrics, settings
+pandas>=2.0
+jiwer>=4.0
+pyyaml>=6.0
+
+# Experiment tracking
+wandb>=0.17
