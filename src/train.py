@@ -105,7 +105,8 @@ def main(config_path: Path) -> None:
         compute_metrics=compute_metrics,
         preprocess_logits_for_metrics=keep_best_ids,
     )
-    trainer.train()
+    has_checkpoint = any(output_dir.glob("checkpoint-*"))
+    trainer.train(resume_from_checkpoint=True if has_checkpoint else None)
 
     # --- Save everything evaluate.py will need, in one folder ---
     best_dir = output_dir / "best"
