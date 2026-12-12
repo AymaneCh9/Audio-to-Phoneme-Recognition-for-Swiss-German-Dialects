@@ -5,6 +5,7 @@ Run from the project root:  python -m src.train configs/<file>.yaml
 import os
 import shutil
 import sys
+import wandb
 from pathlib import Path
 
 import torch
@@ -115,6 +116,9 @@ def main(config_path: Path) -> None:
     shutil.copy(VOCAB_FILE, best_dir / "vocab.json")
     shutil.copy(config_path, best_dir / "config.yaml")
     print(f"Best model saved in {best_dir}")
+    
+    if cfg["use_wandb"]:
+        wandb.finish()
 
 
 if __name__ == "__main__":
