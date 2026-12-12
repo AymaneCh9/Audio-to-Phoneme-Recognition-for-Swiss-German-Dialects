@@ -12,9 +12,10 @@ import yaml
 from transformers import Trainer, TrainingArguments, set_seed
 
 from src.dataset import CTCCollator, SpeechDataset
-from src.labels import VOCAB_FILE, LabelCodec, load_vocab
+from src.labels import UNK_CHAR, VOCAB_FILE, LabelCodec, load_vocab
 from src.metrics import compute_per
 from src.model_setup import build_model
+from src.audio import load_audio
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFESTS = ROOT / "data/processed"
@@ -42,18 +43,30 @@ def main(config_path: Path) -> None:
     if cfg["max_eval_samples"]:
         val_set.rows = val_set.rows[: cfg["max_eval_samples"]]
     references = [row["phonetic"] for row in val_set.rows]  # raw validation labels, in order
-
+    # Real number of frames of each validation recording: frames made from padding are never decoded 
+    val_samples = [len(load_audio(row["audio_path"])) for row in val_set.rows] 
+    val_frames = model._get_feat_extract_output_lengths(torch.tensor(val_samples)).tolist()
+    
     # --- Validation PER, computed after each epoch ---
     def keep_best_ids(logits, labels):
         """Keep only the best output per frame, to save memory during validation."""
         return logits.argmax(dim=-1)
 
     def compute_metrics(eval_pred) -> dict:
+        if len(eval_pred.predictions) != len(val_frames):
+            raise RuntimeError( "Predictions and validation recordings do not match")
         predictions = []
-        for frame_ids in eval_pred.predictions:
-            ids = [codec.blank_id if i == -100 else int(i) for i in frame_ids]
+        for frame_ids, n_frames in zip(eval_pred.predictions, val_frames):
+            if n_frames > len(frame_ids): 
+                raise RuntimeError("Fewer predicted frames than real frames") 
+            real = frame_ids[:n_frames]  # drop the frames produced by the padding 
+            ids = [codec.blank_id if i == -100 else int(i) for i in real] 
             predictions.append(codec.decode(ids))
-        return {"per": compute_per(references, predictions)["PER"]}
+        return {
+            "per": compute_per(references, predictions)["PER"], 
+            "unk_predicted": sum(p.count(UNK_CHAR) for p in predictions),
+        }
+
 
     # --- Training settings ---
     output_dir = ROOT / "models" / cfg["run_name"]
