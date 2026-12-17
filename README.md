@@ -62,7 +62,7 @@ data/splits/test_ids_fixed.txt                                # official test se
 
 ## Installation
 
-Python 3.10 or later. A GPU is needed for training (we used an NVIDIA T4, 16 GB, on Google Colab).
+Python 3.10 or later. A GPU is needed for training (we used NVIDIA T4 16 GB and A100 GPUs on Google Colab).
 
 ```bash
 git clone https://github.com/AymaneCh9/Audio-to-Phoneme-Recognition-for-Swiss-German-Dialects.git
@@ -118,7 +118,7 @@ python -m src.train configs/exp3_xlsr53.yaml
 Shared settings (identical for the three runs): 10 epochs = 10,350 updates, AdamW with peak learning rate 1e-4,
 500 warmup steps then linear decay, batch 8 × gradient accumulation 2, fp16, seed 2026, frozen convolutional feature
 encoder, CTC loss averaged over the batch with infinite losses set to zero. Validation PER is computed after each epoch,
-and the checkpoint with the lowest validation PER is kept. One run takes about 3 hours on a T4.
+and the checkpoint with the lowest validation PER is kept. One run takes about 3 hours on a T4 and under 1 hour on an A100.
 
 Each run writes to `models/<run_name>/`: `checkpoint-*` (the last two epochs) and `best/` (model, feature extractor,
 `vocab.json` and a copy of the config). If a run is interrupted, relaunching the same command resumes from the last
@@ -137,27 +137,48 @@ and scored identically. Quick check on 8 test recordings with the baseline: `pyt
 ## Repository structure
 
 ```
-configs/        One YAML file per training run (exp2a, exp2b, exp3) + smoke_test
-data/
-  splits/       Official test sentence IDs
-  vocab/        train_vocab.json (our 40 classes), baseline_vocab.json (the baseline's 392 entries)
-  raw/, processed/   Restricted data, kept out of git (placeholders only)
-notebooks/
-  baseline.ipynb          First baseline evaluation (preliminary, superseded by evaluate_models.ipynb)
-  evaluate_models.ipynb   Final evaluation of the four models
-results/
-  test_metrics_all_models.csv   Final test metrics, all models (overall / dialect / topic)
-  baseline_metrics.csv          Preliminary baseline result (53.24%, older segmentation; superseded)
-scripts/        Data preparation and read-only inspection scripts
-src/
-  audio.py        Load a 16 kHz recording listed in a manifest
-  labels.py       Vocabulary, label encoding and CTC greedy decoding
-  metrics.py      PER (one Unicode character = one unit, spaces removed), computed with jiwer
-  dataset.py      Dataset (normalized audio + label IDs) and CTC batch collator
-  model_setup.py  Build a model: starting checkpoint, new 1024 -> 40 head (random or copied rows), frozen CNN
-  train.py        Training with the Hugging Face Trainer, validation PER, best-checkpoint saving
-  evaluate.py     Test-set predictions and PER tables for any checkpoint
-report/         Final report (PDF)
+Audio-to-Phoneme-Recognition-for-Swiss-German-Dialects/
+├── configs/                         # One YAML file per training run
+│   ├── exp2a_baseline_random_head.yaml
+│   ├── exp2b_baseline_copied_head.yaml
+│   ├── exp3_xlsr53.yaml
+│   └── smoke_test.yaml
+├── data/
+│   ├── raw/                         # Restricted data, kept out of git (placeholders only)
+│   │   ├── audio/
+│   │   └── labels/
+│   ├── processed/                   # Resampled audio and manifests, kept out of git
+│   ├── splits/
+│   │   └── test_ids_fixed.txt       # Official test sentence IDs
+│   └── vocab/
+│       ├── train_vocab.json         # Our 40-class vocabulary
+│       └── baseline_vocab.json      # The baseline's 392 entries
+├── notebooks/
+│   ├── baseline.ipynb               # First baseline evaluation (preliminary, superseded)
+│   └── evaluate_models.ipynb        # Final evaluation of the four models
+├── report/                          # Final report (PDF)
+├── results/
+│   ├── test_metrics_all_models.csv  # Final test metrics, all models (overall / dialect / topic)
+│   └── baseline_metrics.csv         # Preliminary baseline result (53.24%, older segmentation; superseded)
+├── scripts/                         # Data preparation and read-only inspection
+│   ├── convert_audio.py
+│   ├── build_manifests.py
+│   ├── build_vocab.py
+│   ├── inspect_data.py
+│   ├── inspect_audio_values.py
+│   ├── inspect_labels.py
+│   ├── inspect_ctc.py
+│   └── inspect_padding.py
+├── src/
+│   ├── audio.py                     # Load a 16 kHz recording listed in a manifest
+│   ├── labels.py                    # Vocabulary, label encoding and CTC greedy decoding
+│   ├── metrics.py                   # PER (one Unicode character = one unit, spaces removed), with jiwer
+│   ├── dataset.py                   # Dataset (normalized audio + label IDs) and CTC batch collator
+│   ├── model_setup.py               # Starting checkpoint, new 1024 -> 40 head (random or copied rows), frozen CNN
+│   ├── train.py                     # Training with the Hugging Face Trainer, validation PER, best checkpoint
+│   └── evaluate.py                  # Test-set predictions and PER tables for any checkpoint
+├── requirements.txt
+└── README.md
 ```
 
 ## Notes and limitations
