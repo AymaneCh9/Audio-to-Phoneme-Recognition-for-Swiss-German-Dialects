@@ -1,289 +1,183 @@
-# SwissDial — Vocabulary design and phoneme recognition
+# Automatic Phoneme Recognition across Swiss German Dialects: Transfer Learning and Vocabulary Alignment
 
-## Research notes and proposed improvements
+EPFL CS-433 Machine Learning, Project 2 (Machine Learning for Science, with ZHAW), Fall 2026
+Salma Rais · Aymane Chokri · Houda Hafidi Alaoui
 
-These notes summarize our discussions on the current audio-to-phoneme pipeline, vocabulary construction, pretrained weight transfer, composite IPA tokens and unseen phones. Proposed modifications are research hypotheses, not implemented or validated results.
+This repository contains the code of our project: transcribing Swiss German speech into IPA (International Phonetic
+Alphabet) symbols for eight dialects of the [SwissDial](https://mtc.ethz.ch/publications/open-source/swiss-dial.html)
+corpus. We compare an unadapted multilingual phoneme recognizer with three fine-tuned wav2vec 2.0 / CTC models that
+share one 40-class target vocabulary and an identical training budget. All methods, design choices and results are
+described in the report (`report/`).
 
-## 1. Current pipeline
+## Main results
 
-The task is to transcribe Swiss German speech into IPA using a Wav2Vec2 model with a CTC output head. The dataset contains audio recordings and IPA reference transcriptions for eight Swiss German dialects.
+Test set: 1,840 recordings (230 sentences × 8 dialects), 95,533 reference characters.
+PER = (substitutions + deletions + insertions) / number of reference characters, with spaces removed and each Unicode
+character counted as one unit.
 
-The audio is resampled to 16 kHz, normalized, processed by the convolutional feature encoder, and then by the contextual Transformer. For each output frame, the Transformer produces a vector $h_t\in\mathbb{R}^{1024}$. The CTC head computes:
+| Model | Starting checkpoint | Output head | Test PER (%) |
+|---|---|---|---:|
+| Baseline (no training) | `facebook/wav2vec2-xlsr-53-espeak-cv-ft` | Original, 392 classes | 50.44 |
+| Exp2a | same, phoneme-supervised | New random head, 40 classes | 5.12 |
+| Exp2b | same, phoneme-supervised | 40 classes, 36 shared rows copied from the baseline | **4.99** |
+| Exp3 | `facebook/wav2vec2-large-xlsr-53` (self-supervised only) | New random head, 40 classes | 5.03 |
 
-$$z_t=Wh_t+b,\qquad p_t=\operatorname{softmax}(z_t).$$
+The three adapted models differ by at most 0.13 percentage points; with a single seed we do not claim a significant
+ranking between them. Per-dialect and per-topic results are in `results/test_metrics_all_models.csv` and in the report.
 
-For vocabulary size $K$, $W\in\mathbb{R}^{K\times1024}$ and $b\in\mathbb{R}^{K}$. Each row corresponds to one output token, not necessarily one physical sound. The same matrix is used for every frame. Contextual features can encode information from other frames, such as duration or aspiration.
+## Trained models
 
-CTC training sums the probabilities of valid alignments between the audio frames and the target sequence. Greedy inference selects the most probable token at each frame, collapses consecutive identical predictions and removes CTC blanks. Repeated tokens separated by a blank remain distinct.
+The three fine-tuned checkpoints (weights, vocabulary and preprocessing configuration) are on Hugging Face:
 
-Example: `[k, k, blank, ʰ, ʰ, a, a]` decodes to `[k, ʰ, a]`, yielding `kʰa`.
-
-### Training and evaluation
-
-- Training: minimize CTC loss and update trainable parameters (the current fine-tuning setup freezes the convolutional feature encoder).
-- Validation: compute CTC loss and PER after each epoch; do not update weights.
-- Checkpoint selection: choose the checkpoint with the lowest validation PER, not necessarily the lowest validation CTC loss.
-- Test: evaluate the final selected model only after methodological decisions are fixed.
-
-CTC loss and PER can evolve differently. The former measures probability assigned to valid target alignments; the latter measures edit errors in decoded sequences.
-
-### Existing experimental setup (as previously discussed)
-
-| Experiment | Initialization | Output head |
-|---|---|---|
-| Exp. 1 | `facebook/wav2vec2-xlsr-53-espeak-cv-ft` | Original pretrained phonetic head; no SwissDial fine-tuning |
-| Exp. 2A | Same pretrained phonetic model | New randomly initialized head |
-| Exp. 2B | Same pretrained phonetic model | New head with matching pretrained rows copied |
-| Exp. 3 | `facebook/wav2vec2-large-xlsr-53` | New head on self-supervised pretrained encoder |
-
-These descriptions summarize the previously discussed implementation; this document does not report newly verified training results.
-
-## 2. How the current vocabulary is constructed
-
-The current `build_vocab.py` reads `data/processed/manifest_train.csv` and counts the Unicode characters in the `phonetic` column:
-
-```python
-counts = Counter()
-with open(TRAIN_MANIFEST, encoding="utf-8", newline="") as f:
-    for row in csv.DictReader(f):
-        counts.update(row["phonetic"])
-
-symbols = sorted(ch for ch in counts if ch != " ")
-special = ["<pad>", "<unk>"]
-vocab = {token: i for i, token in enumerate(special + symbols)}
-```
-
-The resulting dictionary is saved as `data/vocab/train_vocab.json`. It uses only training labels, not audio, validation labels or test labels. Every observed character receives an ID regardless of its frequency. The script excludes literal spaces (not every possible whitespace character).
-
-Example training labels: `demet`, `aːb`, `tʃaː`, `bat`.
-
-| Character | Count |
-|---|---:|
-| a | 3 |
-| t | 3 |
-| e | 2 |
-| b | 2 |
-| ː | 2 |
-| d | 1 |
-| m | 1 |
-| ʃ | 1 |
-
-There are 15 characters and 8 distinct characters. After sorting and adding special entries, the vocabulary is:
-
-```json
-{"<pad>": 0, "<unk>": 1, "a": 2, "b": 3, "d": 4,
- "e": 5, "m": 6, "t": 7, "ʃ": 8, "ː": 9}
-```
-
-The illustrative head has shape $10\times1024$. In the current project setup discussed previously, the training vocabulary has 38 IPA characters and two special entries, giving a $40\times1024$ head. This size should be rechecked if the training manifest changes.
-
-The original baseline has a much larger vocabulary that includes multi-character tokens. Its exact size and token IDs should be taken from the loaded tokenizer and verified against the original head, rather than hard-coded from earlier counts.
-
-## 3. Phone, phoneme, Unicode character and token
-
-- **Phone:** a speech sound considered in terms of its concrete phonetic realization, conventionally written in square brackets, e.g. `[kʰ]`.
-- **Phoneme:** a contrastive sound category in a particular language, conventionally written between slashes. Two phones may be allophones of the same phoneme in one language but contrast in another.
-- **Unicode character:** a code point used to write IPA, e.g. `k` or `ʰ`.
-- **Token:** a computational output unit chosen by our tokenizer; it can contain one or several Unicode characters.
-
-| IPA representation | Character tokenizer | Composite tokenizer |
-|---|---|---|
-| k | `[k]` | `[k]` |
-| kʰ | `[k, ʰ]` | `[kʰ]` |
-| iː | `[i, ː]` | `[iː]` |
-| nː | `[n, ː]` | `[nː]` |
-| tʃ | `[t, ʃ]` | `[tʃ]` if treated as an affricate |
-
-A phone need not have its own output row to be representable. Conversely, not every arbitrary character combination corresponds to one valid phone. Affricates, diphthongs and length contrasts may require language-specific segmentation conventions.
-
-## 4. Can a model predict a composite sound using separate tokens?
-
-Yes. A CTC output frame does not have to correspond to an independent physical sound. The model can emit `k` and `ʰ` at different frames and decode them into `kʰ`. The Transformer can encode acoustic evidence of aspiration in its contextual representations. Likewise `ː` can be emitted based on evidence of duration, although it is not an independent sound.
-
-Illustrative greedy alignments:
-
-| Target | Possible frame predictions | Decoded tokens |
-|---|---|---|
-| a | a, a, blank | a |
-| aː | a, a, a, ː, blank | a, ː |
-| kʰ | k, k, ʰ, blank | k, ʰ |
-
-These alignments are examples, not observed model outputs. CTC does not prescribe the exact frame where a modifier must be emitted.
-
-### Benefits and limitations
-
-Character-level tokenization uses a small vocabulary and permits compositional generalization to combinations not observed in training, provided all required characters exist. The modifier `ʰ`, for example, can share information across several aspirated consonants.
-
-However, it requires multiple emissions for some single phones and can generate linguistically invalid combinations, such as isolated modifiers. A completely missing character cannot be generated by ordinary concatenation unless an equivalent encoding is explicitly defined.
-
-## 5. Shared weights and possible gradient interference
-
-Consider two targets, `ka` and `kʰa`. Under character tokenization, both contain `k` and both influence the same classifier row $w_k$.
-
-For an illustrative two-example loss:
-
-$$L=\tfrac12(L_{ka}+L_{kʰa}),$$
-
-$$\nabla_{w_k}L=\tfrac12(\nabla_{w_k}L_{ka}+\nabla_{w_k}L_{kʰa}).$$
-
-These gradients may reinforce common acoustic characteristics or interfere with each other. This motivates the hypothesis that separating `k` and `kʰ` into dedicated classes could improve specialization. It is not evidence that interference actually occurs or that composite tokens will perform better.
-
-The model can already distinguish different contextual vectors $h_t$ using the same classifier row. Composite tokens also share the Transformer, and their logits interact through softmax. Thus separate rows do not make their learning independent. All output rows can receive gradients, including rows not present as positive targets.
-
-| Character tokens | Composite tokens |
+| Experiment | Checkpoint |
 |---|---|
-| Smaller head | Larger head |
-| Direct sharing across modifiers | Dedicated output weights for selected phones |
-| Flexible composition | More restrictive if standalone modifiers are removed |
-| Multiple emissions for certain phones | Fewer emissions for grouped units |
-| May discard pretrained composite rows | Can reuse matching pretrained composite rows |
-| More observations per shared unit | Rare composite classes may have limited training evidence |
+| Exp2a: phoneme-pretrained model, random head | https://huggingface.co/AymaneHF/swissdial-exp2a_baseline_random_head |
+| Exp2b: phoneme-pretrained model, copied head rows | https://huggingface.co/AymaneHF/swissdial-exp2b_baseline_copied_head |
+| Exp3: self-supervised XLSR-53 adapted to phonemes | https://huggingface.co/AymaneHF/swissdial-exp3_xlsr53 |
 
-## 6. Detecting composites in SwissDial transcriptions
-
-Example fragments from the supplied eight-dialect sample (sentence ID 0):
-
-| Fragment | Candidate composite | Possible interpretation |
-|---|---|---|
-| `tsiːt` | `ts`, `iː` | Affricate candidate and long vowel |
-| `kɑnː` | `nː` | Long consonant |
-| `ɡseː` | `eː` | Long vowel |
-| `sɪəɡerfelm` | `ɪə` | Diphthong candidate |
-| `sɪəɡerfɪum` | `ɪu` | Diphthong candidate |
-
-The sample demonstrates notation, not training-set membership or corpus-wide frequency. A substring match cannot establish phonetic boundaries. For example, `rf` occurs in `sɪəɡerfelm`, but should not automatically become a phonetic token.
-
-### Candidate detection strategies
-
-1. Group IPA base symbols with explicit modifiers, such as length `ː`, aspiration `ʰ` and combining nasalization marks.
-2. Use the original baseline vocabulary as an external candidate list for multi-character tokens, excluding special/control tokens.
-3. Validate affricates and diphthongs against the Swiss German transcription convention or an independent linguistic inventory.
-4. Count actual segmented occurrences in the training set. Optionally choose a minimum frequency on validation data to avoid very sparse classes.
-
-Apply a documented Unicode normalization policy consistently to both vocabularies and labels. For example, nasalized vowels may have composed or decomposed Unicode encodings. Do not assume visually identical strings have identical code points. Keep word boundaries during segmentation to avoid accidentally merging characters from different words.
-
-### Illustrative longest-match tokenizer
+They can be loaded without retraining:
 
 ```python
-import re
-from collections import Counter
-
-# Illustrative candidates only; not a validated SwissDial inventory.
-composites = ["iː", "eː", "nː", "ts", "ɪə", "ɪu"]
-pattern = "|".join(re.escape(t) for t in
-                   sorted(composites, key=len, reverse=True))
-
-def tokenize(text):
-    return re.findall(pattern + r"|\S", text)
-
-print(tokenize("tsur tsiːt kɑnː ts ɡseː"))
-# ['ts', 'u', 'r', 'ts', 'iː', 't', 'k', 'ɑ', 'nː',
-#  'ts', 'ɡ', 's', 'eː']
+from src.evaluate import load_model
+model, feature_extractor, vocab = load_model("AymaneHF/swissdial-exp3_xlsr53", device="cuda")
 ```
 
-Replace `counts.update(row["phonetic"])` by `counts.update(tokenize(row["phonetic"]))` when constructing an observed composite vocabulary. This alone is not sufficient: the label encoder must use exactly the same tokenizer, and decoding must concatenate tokens correctly. Longest-match is a deterministic heuristic, not a phonetic parser.
+The checkpoints do not give access to the data (see below).
 
-## 7. Transfer of pretrained output weights
+## Data access (not included in this repository)
 
-Experiment 2B copies the weight and bias of tokens that match exactly between the original and new vocabularies. If token IDs differ, use each vocabulary's own ID:
+The SwissDial audio and the phonetic labels are subject to access restrictions set by the project: **they must not be
+committed to this repository in any form, nor shared outside the project group without prior authorization from our
+supervisor, Melvin Steiger ([stgv@zhaw.ch](mailto:stgv@zhaw.ch))**. Anyone who needs these materials must obtain his
+explicit approval. During the project, the data were stored in a private, access-restricted Google Drive. The
+`.gitignore` excludes every data folder.
 
-$$W_{new}[id_{new}(s),:]=W_{old}[id_{old}(s),:]$$
+Once access is granted, place the files as follows (paths relative to the repository root):
 
-$$b_{new}[id_{new}(s)]=b_{old}[id_{old}(s)].$$
+```
+data/raw/labels/filtered_ch_de_transcribed_phonetic_v1.json   # phonetic labels (course SWITCHdrive)
+data/raw/audio/<dialect>/ch_<dialect>_<id>.wav                # SwissDial audio, dialects ag be bs gr lu sg vs zh
+data/splits/test_ids_fixed.txt                                # official test sentence IDs (included)
+```
 
-With character-only labels, the pretrained row for `iː` cannot be copied to a dedicated `iː` class, because that class does not exist. The rows for `i` and `ː` are not equivalent to the original `iː` row; one cannot simply add or average classifier weights and assume an equivalent CTC model.
+## Installation
 
-Using selected composite tokens can preserve more relevant pretrained rows. `ignore_mismatched_sizes=True` does not automatically preserve a subset of a resized head: explicitly copy matching rows from the original model. Special tokens must be matched by function (in particular CTC blank), not blindly by name or numerical ID.
+Python 3.10 or later. A GPU is needed for training (we used an NVIDIA T4, 16 GB, on Google Colab).
 
-## 8. Unseen phones and vocabulary coverage
+```bash
+git clone https://github.com/AymaneCh9/Audio-to-Phoneme-Recognition-for-Swiss-German-Dialects.git
+cd Audio-to-Phoneme-Recognition-for-Swiss-German-Dialects
+pip install -r requirements.txt
+```
 
-The current training-only vocabulary is defined as:
+Training logs to [Weights & Biases](https://wandb.ai/) (project `swissdial-phonemes`); run `wandb login` first, or set
+`use_wandb: false` in the config files.
 
-$$V_{train}=\bigcup_{i\in Train}\operatorname{characters}(y_i).$$
+## Reproducing the results
 
-There is no guarantee that every evaluation transcription is representable by this vocabulary. In our discussion, an absent character was identified by inspecting evaluation labels. This is a methodological warning, not a reason to add that specific character to the model.
+Run every command **from the repository root**, with `python -m`, so that the `src` modules are found.
 
-Three distinct goals must be separated:
+### 1. Prepare the data (once)
 
-- **Representability:** can the output vocabulary express a phone's transcription, possibly through several tokens?
-- **Recognition:** can the model correctly infer that phone from audio?
-- **Coverage:** does the selected inventory include all phones within a defined scope?
+```bash
+python -m scripts.convert_audio     # 22,050 Hz -> 16 kHz mono PCM_16 (polyphase resampling, ratio 320/441)
+python -m scripts.build_manifests   # train / validation / test manifests (CSV, one row per recording)
+python -m scripts.build_vocab       # 40-class vocabulary from the training labels only
+```
 
-A finite alphabet can represent arbitrarily many finite sequences, but cannot guarantee a faithful transcription of every possible human sound or every distinction in continuous speech. For Swiss German, coverage can be defined relative to an independent phonetic inventory and transcription convention. Recognition of unseen phones is never guaranteed merely by adding output rows.
+- `convert_audio` writes `data/processed/audio_16k/`; the raw files are never modified.
+- `build_manifests` keeps all eight recordings of a sentence in the same split. The test split is the official one
+  (`data/splits/test_ids_fixed.txt`); the validation split takes 10% of the remaining sentences per topic (seed 2026).
+  Result: 2,070 / 229 / 230 sentences, i.e. 16,560 / 1,832 / 1,840 recordings.
+- `build_vocab` writes `data/vocab/train_vocab.json` (`<pad>` = CTC blank = 0, `<unk>` = 1, then 38 IPA characters) and
+  checks that every validation character is covered.
 
-### Avoiding test leakage
+Optional read-only checks: `scripts.inspect_data` (label file and test IDs), `scripts.inspect_audio_values` (storage
+formats and amplitude range), `scripts.inspect_labels` (character inventory), `scripts.inspect_ctc` (every recording has
+enough frames for its CTC target). `scripts.inspect_padding` loads the baseline processor, which requires espeak to be
+installed.
 
-Looking at test labels for a post-hoc error analysis is not itself training leakage if the model and evaluation are already frozen. Using those observations to choose the vocabulary, threshold or architecture and reporting the same test set as untouched is test contamination. Since we have already discussed a test-specific observation, record it transparently. Prefer a new untouched holdout for a genuinely independent final evaluation if changes are influenced by that observation; otherwise clearly disclose the limitation and agree on the protocol with the instructor.
+### 2. Check the pipeline (a few minutes, CPU possible)
 
-Possible independently defined extended vocabulary:
+```bash
+python -m src.metrics          # PER test cases
+python -m src.labels           # encoding / CTC decoding tests
+python -m src.dataset          # one example and one padded batch
+python -m src.model_setup exp2b
+python -m src.train configs/smoke_test.yaml   # 16 training / 8 validation recordings, 1 epoch
+```
 
-$$V_{extended}=V_{train}\cup V_{external},$$
+### 3. Train the three models
 
-where $V_{external}$ is the baseline phonetic inventory or an external Swiss German inventory, fixed without inspecting evaluation labels. Harmonize special tokens and tokenization. Even the complete baseline inventory is not a guarantee of universal phone coverage.
+```bash
+python -m src.train configs/exp2a_baseline_random_head.yaml
+python -m src.train configs/exp2b_baseline_copied_head.yaml
+python -m src.train configs/exp3_xlsr53.yaml
+```
 
-### Catastrophic forgetting
+Shared settings (identical for the three runs): 10 epochs = 10,350 updates, AdamW with peak learning rate 1e-4,
+500 warmup steps then linear decay, batch 8 × gradient accumulation 2, fp16, seed 2026, frozen convolutional feature
+encoder, CTC loss averaged over the batch with infinite losses set to zero. Validation PER is computed after each epoch,
+and the checkpoint with the lowest validation PER is kept. One run takes about 3 hours on a T4.
 
-Keeping pretrained rows for phones absent from training makes them structurally predictable, but CTC fine-tuning may suppress these classes because they have no positive training targets. Freezing only those rows does not preserve the original encoder representations or the relative competing logits. Possible experiments include freezing more of the encoder, regularization/distillation using the original model, or retaining the original baseline as a separate fallback. These are hypotheses requiring evaluation.
+Each run writes to `models/<run_name>/`: `checkpoint-*` (the last two epochs) and `best/` (model, feature extractor,
+`vocab.json` and a copy of the config). If a run is interrupted, relaunching the same command resumes from the last
+checkpoint; to continue the same W&B run, set `WANDB_RUN_ID=<run id>` and `WANDB_RESUME=allow` beforehand.
 
-## 9. Unknown token and confidence-based rejection
+### 4. Evaluate the four models on the test set
 
-The current vocabulary contains `<unk>`, but because the vocabulary is constructed from training labels, no ordinary training character should map to it. Consequently the model receives little or no positive supervision for predicting unknown characters. In the previously discussed `labels.py`, `<unk>` is also removed during decoding, so an emitted unknown would disappear from the final transcription.
+Open `notebooks/evaluate_models.ipynb` (written for Google Colab). It runs the baseline and the three Hugging Face
+checkpoints on the test set and produces the overall, per-dialect and per-topic PER, the substitution / deletion /
+insertion breakdown and the comparison charts. The notebook expects the Colab secrets `GITHUB_TOKEN` and `HF_TOKEN`, and
+the prepared data (`data/processed`) as a zip file on a private Google Drive.
 
-A proposed alternative is to flag uncertain predictions. For example, after softmax, if the highest confidence is 0.28, a threshold of 0.50 could cause the model to abstain rather than force the top class.
+All the evaluation logic lives in `src/evaluate.py`, which reuses the training modules so that every model is decoded
+and scored identically. Quick check on 8 test recordings with the baseline: `python -m src.evaluate`.
 
-$$\hat y_t=\begin{cases}\arg\max_k p_t(k)&\max_k p_t(k)\ge\tau,\\ \text{unknown}&\text{otherwise.}\end{cases}$$
+## Repository structure
 
-This equation is an illustrative frame-level rule, not a recommended final CTC decoder. Low-confidence frames can be normal transitions, blanks or ambiguous known phones. Replacing them indiscriminately can create false insertions. Prefer investigating confidence aggregated around decoded nonblank token spans, and preserve blanks and CTC collapse rules. Calibrate the threshold on validation data only; use simulated held-out phones or independently sourced out-of-inventory examples if suitable.
+```
+configs/        One YAML file per training run (exp2a, exp2b, exp3) + smoke_test
+data/
+  splits/       Official test sentence IDs
+  vocab/        train_vocab.json (our 40 classes), baseline_vocab.json (the baseline's 392 entries)
+  raw/, processed/   Restricted data, kept out of git (placeholders only)
+notebooks/
+  baseline.ipynb          First baseline evaluation (preliminary, superseded by evaluate_models.ipynb)
+  evaluate_models.ipynb   Final evaluation of the four models
+results/
+  test_metrics_all_models.csv   Final test metrics, all models (overall / dialect / topic)
+  baseline_metrics.csv          Preliminary baseline result (53.24%, older segmentation; superseded)
+scripts/        Data preparation and read-only inspection scripts
+src/
+  audio.py        Load a 16 kHz recording listed in a manifest
+  labels.py       Vocabulary, label encoding and CTC greedy decoding
+  metrics.py      PER (one Unicode character = one unit, spaces removed), computed with jiwer
+  dataset.py      Dataset (normalized audio + label IDs) and CTC batch collator
+  model_setup.py  Build a model: starting checkpoint, new 1024 -> 40 head (random or copied rows), frozen CNN
+  train.py        Training with the Hugging Face Trainer, validation PER, best-checkpoint saving
+  evaluate.py     Test-set predictions and PER tables for any checkpoint
+report/         Final report (PDF)
+```
 
-Softmax probabilities are not guaranteed calibrated: a model can confidently misclassify an unseen phone. `<unk>` can signal uncertainty but cannot recover the actual missing IPA character. A fallback to the original baseline might recover a phone it knows, but requires a consistent segmentation and confidence/alignment policy. Keep rejection markers in output if evaluating rejection; do not silently discard them or treat them as a correct transcription of any unknown phone.
+## Notes and limitations
 
-## 10. Proposed experimental plan
+- The labels are generated automatically from text (silver standard): a low PER means agreement with these labels,
+  not verified phonetic accuracy.
+- Each dialect is recorded by a single speaker, so dialect and speaker effects cannot be separated; results measure
+  generalization to unseen sentences of the recorded speakers, not to new speakers.
+- The baseline writes in another transcription convention; part of the gap to the adapted models reflects this
+  convention, not only better recognition.
+- The symbol `ɛ` is not in the training-derived vocabulary and is encoded as `<unk>`.
+- One seed per configuration: differences between the adapted models are not statistically established.
 
-Keep audio preprocessing, split by sentence ID across dialects, training budget and checkpoint selection consistent wherever possible. Use validation results to choose variants and do not tune on the final test set.
+See the report for the full discussion, the ethical risk assessment and the AI usage statement.
 
-| Proposed variant | Vocabulary and method | Research question |
-|---|---|---|
-| A | Current character-only vocabulary | Reference condition |
-| B | Training-derived base + modifier composites | Does grouping explicit modifiers improve recognition? |
-| C | Hybrid vocabulary with validated baseline composite candidates | Does preserving more pretrained rows improve performance? |
-| D | Independently defined extended phonetic inventory + training units | Can broader representability be retained after adaptation? |
-| E | Selected model + confidence rejection or original baseline fallback | Can uncertainty handling improve reliability or unseen-phone recognition? |
+## References
 
-For B/C/D, compare random head vs copied rows if computationally feasible, to separate tokenization effects from weight initialization. For D, explicitly assess the effect of fine-tuning on previously learned but unseen-in-training classes using independent development data. No proposed result is assumed in advance.
-
-### Evaluation and fair comparison
-
-The existing PER implementation compares Unicode characters after whitespace removal, so it is more precisely an IPA character error rate under that convention. Comparing edit distance directly on each model's native token sequence would be unfair because the reference lengths and units differ.
-
-Use a common evaluation representation for all experiments:
-
-$$ER=\frac{\sum_i(S_i+D_i+I_i)}{\sum_i N_i}.$$
-
-Report corpus-level error rates (not a simple mean of per-utterance rates), including a common character-level rate and, if a validated phonetic segmenter is available, a common phone-level rate. Consider PER by dialect, errors on short/long vowels and aspirated/unaspirated consonants, modifier deletions/insertions, confusion patterns, vocabulary size, proportion of reusable head rows, and coverage of independent target inventories. For rejection experiments, additionally report coverage vs error among accepted predictions and detection errors on independently defined unknown examples.
-
-## 11. Implementation checklist
-
-- [ ] Establish independent phonetic inventory and segmentation conventions with the team/instructor.
-- [ ] Audit baseline vocabulary, special tokens and exact head dimensions.
-- [ ] Count composite candidates from training labels only; record frequencies and matching pretrained IDs.
-- [ ] Implement one shared tokenizer for vocabulary construction and label encoding.
-- [ ] Test Unicode normalization, spaces, modifiers, overlapping composites and unseen tokens.
-- [ ] Verify vocabulary IDs, CTC blank, head shape, copied weights and biases.
-- [ ] Adapt decoding so multi-character tokens and unknown markers are handled correctly.
-- [ ] Ensure padding frames do not introduce spurious decoded predictions.
-- [ ] Implement a common evaluation representation and verify edit-distance aggregation.
-- [ ] Run a smoke test before full training.
-- [ ] Compare variants on validation, document configuration and random seed.
-- [ ] Define a leakage-aware final evaluation protocol before reporting test performance.
-
-## 12. Open questions for the professor
-
-1. Does “every possible phone should be predictable” mean representability in a predefined Swiss German inventory, or accurate recognition of phones unseen in training?
-2. Is character-level IPA acceptable if complete phones can be represented as sequences, or should each phone correspond to one output token?
-3. Which transcription convention should define diphthongs, affricates, long segments and diacritics?
-4. Can we use the original baseline inventory or an independent linguistic inventory to guarantee broader representability without test-dependent vocabulary selection?
-5. How should we handle the already observed test-vocabulary discrepancy when reporting final results?
-
-## Main conclusion
-
-Our current character vocabulary is simple and compositional, but it may lose useful pretrained composite classifiers and exclude unseen symbols. A hybrid or independently extended vocabulary is a reasonable research direction, not a guaranteed improvement. We must distinguish representability, acoustic recognition and uncertainty detection, maintain a consistent tokenization and evaluation protocol, and avoid using test information to make model-design decisions.
+- P. Dogan-Schönberger, J. Mäder, T. Hofmann. *SwissDial: Parallel Multidialectal Corpus of Spoken Swiss German*, 2021. [arXiv:2103.11401](https://arxiv.org/abs/2103.11401)
+- A. Baevski et al. *wav2vec 2.0*, NeurIPS 2020. [arXiv:2006.11477](https://arxiv.org/abs/2006.11477)
+- A. Conneau et al. *Unsupervised Cross-Lingual Representation Learning for Speech Recognition* (XLSR-53), Interspeech 2021. [arXiv:2006.13979](https://arxiv.org/abs/2006.13979)
+- A. Graves et al. *Connectionist Temporal Classification*, ICML 2006.
+- Baseline model: [facebook/wav2vec2-xlsr-53-espeak-cv-ft](https://huggingface.co/facebook/wav2vec2-xlsr-53-espeak-cv-ft)
+- Software: PyTorch, Hugging Face Transformers, SciPy, jiwer, Weights & Biases.
